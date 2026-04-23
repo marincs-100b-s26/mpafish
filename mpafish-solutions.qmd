@@ -1,0 +1,352 @@
+---
+title: "MPA Effectiveness: Are Bocaccio Protected? (Solutions)"
+editor: visual
+---
+
+## Background
+
+Marine Protected Areas (MPAs) restrict or prohibit fishing with the goal of rebuilding fish populations and restoring ecosystem health. California established a statewide network of MPAs in 2007–2012, one of the largest coordinated MPA networks in the world. But do MPAs actually work? Demonstrating that fish inside MPAs are doing better than fish outside turns out to be harder than it sounds — there are two major pitfalls.
+
+### The pre-existing difference problem
+
+Suppose we survey fish inside and outside an MPA and find that fish inside are larger. Does that mean the MPA is working? Not necessarily. MPAs are rarely placed randomly — they often protect sites that are already high-quality habitat. Fish at those sites may have been larger *before* the MPA existed. This is called **site selection bias**: the inside sites were different to begin with.
+
+### The regional trend problem
+
+Suppose instead we survey fish inside an MPA before and after it was established and find they grew larger over time. Does the improvement indicate a benefit of MPA protection? Again, not necessarily. Fish might have grown larger everywhere due to a regional oceanographic shift or a strong recruitment year — nothing to do with the MPA.
+
+### The difference-in-differences design
+
+The **difference-in-differences (DiD)** design addresses both problems at once. Instead of comparing inside vs. outside *or* before vs. after, we compare the **change** (Before → After) inside the MPA against the **change** (Before → After) outside the MPA:
+
+$$DiD = (\bar{x}_{Inside,After} - \bar{x}_{Inside,Before}) - (\bar{x}_{Outside,After} - \bar{x}_{Outside,Before})$$
+
+If the MPA is effective, fish inside should show a *larger* improvement than fish outside. Pre-existing differences cancel out (we're looking at change, not raw values), and regional trends cancel out (any trend that affects both sites equally disappears in the subtraction).
+
+### Study system
+
+The **California Collaborative Fisheries Research Program (CCFRP)** is a statewide hook-and-line survey that has monitored fish populations inside and outside California MPAs since 2007. It uses a **paired-site design**: each MPA is matched with a reference site just outside the boundary with similar depth and habitat. Surveys are conducted Before and After MPA establishment at each pair.
+
+Today we will analyze simulated data modeled after the CCFRP design, focusing on **bocaccio** (*Sebastes paucispinis*), a long-lived rockfish that is targeted by recreational anglers and was historically overfished.
+
+------------------------------------------------------------------------
+
+## Setup
+
+Load the tidyverse and read the survey data. Each row is one fish measurement.
+
+```{r}
+library(tidyverse)
+
+surveys <- read_csv("data/bocaccio_surveys.csv")
+```
+
+------------------------------------------------------------------------
+
+## Part 1: Explore the data
+
+Use `glimpse()` or `view()` at the console (not here in the Quarto document) to look at `surveys`.
+
+**Q1.** How many rows and columns does `surveys` have?
+
+| Attribute | Value |
+|-----------|-------|
+| Rows      | 240   |
+| Columns   | 5     |
+
+*(15 pairs × 2 status × 2 periods × 4 reps = 240 fish measurements)*
+
+**Q2.** Each column records one piece of information. Fill in the table.
+
+| Column | What it records |
+|----|----|
+| `pair` | Which of the 15 matched site pairs the fish came from (1–15) |
+| `status` | Whether the site is Inside or Outside the MPA |
+| `period` | Whether the survey was Before or After the MPA was established |
+| `rep` | Replicate fish number within a site–period combination (1–4) |
+| `length_cm` | Fork length of the fish in centimeters |
+
+**Q3.** How would you explore this dataset visually? Create a figure and explain what you see in it.
+
+```{r}
+ggplot(surveys, aes(x = period, y = length_cm, fill = status)) +
+  geom_boxplot() +
+  labs(x = "Period", y = "Fork length (cm)", fill = "MPA status")
+```
+
+*Answer: Both Inside and Outside sites show a similar upward shift in fork length from Before to After. Inside fish are larger than Outside fish in both periods, but the gap between periods looks roughly the same for both groups — hinting that the Before→After increase may not be specific to Inside sites.*
+
+------------------------------------------------------------------------
+
+## Part 2: The naive comparisons
+
+Before using the full DiD design, let's see what happens with simpler — but potentially misleading — comparisons.
+
+### Inside vs. Outside (ignoring time)
+
+Calculate the mean fork length for Inside sites and Outside sites, collapsing across both time periods.
+
+```{r}
+surveys |>
+  group_by(status) |>
+  summarize(mean_length = round(mean(length_cm), 1))
+```
+
+**Q4.** Based on this comparison alone, does it look like the MPA is helping bocaccio? What is the Inside–Outside difference in cm?
+
+*Answer: Yes, it looks like the MPA is working — Inside fish are about 4 cm longer than Outside fish on average. However, this comparison collapses across time periods and cannot tell us whether that difference existed before the MPA was established.*
+
+### Before vs. After (ignoring space)
+
+Now calculate mean fork length for the Before and After periods, collapsing across Inside and Outside.
+
+```{r}
+surveys |>
+  group_by(period) |>
+  summarize(mean_length = round(mean(length_cm), 1))
+```
+
+**Q5.** Based on this comparison alone, does it appear that bocaccio grew larger after the MPA network was established?
+
+*Answer: Yes — fish are about 4 cm longer in the After period than the Before period. But this comparison collapses across Inside and Outside sites, so we cannot tell whether this change happened only inside MPAs or everywhere.*
+
+### Why both comparisons can mislead
+
+**Q6.** Calculate mean fork length grouped by *both* `status` and `period`.
+
+```{r}
+surveys |>
+  group_by(status, period) |>
+  summarize(mean_length = round(mean(length_cm), 1), .groups = "drop")
+```
+
+**Q7.** Compare the Inside–Before and Outside–Before means. Were Inside sites already different from Outside sites *before* the MPA was established? What does this tell you about the simple Inside vs. Outside comparison from Q4?
+
+*Answer: Yes — Inside sites were already about 4 cm larger than Outside sites in the Before period, before any MPA protection existed. The naive Inside vs. Outside comparison (Q4) is therefore misleading: the apparent benefit reflects a pre-existing difference in habitat quality, not a result of MPA protection.*
+
+**Q8.** Compare the Outside–Before and Outside–After means. Did Outside sites — which received no MPA protection — also change over time? What does this tell you about the simple Before vs. After comparison from Q5?
+
+*Answer: Yes — Outside sites grew about 4 cm larger from Before to After even though they were never protected. This regional trend affects all sites equally, so the Before vs. After comparison (Q5) is misleading: the apparent growth reflects a regional increase in bocaccio size unrelated to MPA protection.*
+
+------------------------------------------------------------------------
+
+## Part 3: Site-level changes
+
+The DiD design compares *changes* over time rather than raw means. The first step is to calculate the Before → After change in fork length for each site.
+
+### Step 1: Site means
+
+Calculate the mean fork length for each `pair × status × period` combination. This reduces the 4 replicate fish per site–period to a single mean.
+
+```{r}
+site_means <- surveys |>
+  group_by(pair, status, period) |>
+  summarize(mean_length = mean(length_cm), .groups = "drop")
+```
+
+### Step 2: Pivot to wide format
+
+Right now each row of `site_means` is a `pair × status × period`. To subtract Before from After, we need those two periods to be **columns** in the same row. Use `pivot_wider()` to reshape the data.
+
+::: callout-note
+`pivot_wider()` reshapes data from long to wide. The key arguments are:
+
+-   `names_from`: the column whose values become new column names
+-   `values_from`: the column whose values fill those new columns
+
+```         
+my_data |>
+  pivot_wider(names_from = period_column, values_from = value_column)
+```
+:::
+
+```{r}
+site_changes <- site_means |>
+  pivot_wider(names_from = period, values_from = mean_length) |>
+  mutate(change = After - Before)
+```
+
+**Q9.** What does each row in `site_changes` now represent? How many rows does it have, and why?
+
+*Answer: Each row represents one site — a single pair × status combination — with its Before mean, After mean, and the Before→After change. There are 30 rows (15 pairs × 2 sites per pair = 30 sites total).*
+
+### Step 3: Visualize the changes
+
+Make a boxplot showing the distribution of Before → After changes for Inside and Outside sites separately.
+
+```{r}
+ggplot(site_changes, aes(x = status, y = change)) +
+  geom_boxplot() +
+  labs(x = "MPA status", y = "Before → After change in fork length (cm)")
+```
+
+**Q10.** Describe the pattern. Do Inside sites tend to show larger changes than Outside sites, or are the changes similar?
+
+*Answer: The distributions of Before→After change look very similar for Inside and Outside sites — both are centered around the same positive value with comparable spread. Neither group shows a clearly larger change, which suggests the MPA may not have added an extra benefit beyond the regional trend.*
+
+------------------------------------------------------------------------
+
+## Part 4: The difference-in-differences statistic
+
+We now have a change score for each site. The DiD statistic asks whether the changes inside MPAs are systematically larger than those outside.
+
+### Step 1: Pivot again to get Inside and Outside as columns
+
+We need the Inside and Outside change scores to be in the same row so we can subtract them. Pivot `site_changes` so that `Inside` and `Outside` become separate columns.
+
+```{r}
+pair_did <- site_changes |>
+  select(pair, status, change) |>
+  pivot_wider(names_from = status, values_from = change) |>
+  mutate(did = Inside - Outside)
+```
+
+**Q11.** Visualize the distribution of per-pair DiD values with a histogram. Are most values positive, negative, or centered near zero?
+
+```{r}
+ggplot(pair_did, aes(x = did)) +
+  geom_histogram(binwidth = 2) +
+  labs(x = "Difference-in-differences per pair (cm)", y = "Count")
+```
+
+*Answer: The per-pair DiD values are roughly centered near zero with a mix of positive and negative values. There is no strong skew in either direction, consistent with no systematic MPA effect.*
+
+### Step 2: The observed DiD statistic
+
+Calculate the mean DiD across all pairs. Call this `obs_did`.
+
+```{r}
+obs_did <- mean(pair_did$did)
+obs_did
+```
+
+**Q12.** What is the observed mean DiD? Interpret its sign and magnitude biologically: does the MPA appear to have made bocaccio larger, smaller, or about the same?
+
+*Answer: The observed mean DiD is close to 0 cm (roughly −0.5 to +0.5 cm depending on simulation variability). This suggests the MPA had essentially no detectable effect on bocaccio fork length — Inside sites improved by about the same amount as Outside sites.*
+
+------------------------------------------------------------------------
+
+## Part 5: Permutation test
+
+The mean DiD may be close to zero, but how do we know whether it is *convincingly* close? We use a permutation test to decide whether the observed DiD is unusual under a world where MPAs have no effect.
+
+### Hypotheses
+
+State the null and alternate hypotheses about DiD.
+
+*H~0~: The mean DiD = 0. Inside and Outside sites show the same Before→After change in fork length; the MPA has no effect on bocaccio size.*
+
+*H~A~: The mean DiD ≠ 0. Inside sites show a larger (or smaller) Before→After change than Outside sites; the MPA affects bocaccio size.*
+
+If H₀ is true, randomly swapping the Inside and Outside labels within each pair should produce DiD values just as extreme as the one we observed.
+
+### Step 1: Shuffle once
+
+The code below randomly reassigns which site in each pair is called "Inside" and which is called "Outside" — within each `pair × period × rep` group — then recomputes the DiD.
+
+```{r}
+# Shuffle status labels within each pair × period × rep, then recompute DiD
+shuffle_surveys <- surveys %>%
+  # What are you shuffling *within*?
+  group_by(pair, period, rep) %>%
+  # Shuffle the status
+  mutate(status = sample(status)) %>%
+  # Ungroup
+  ungroup()
+
+# Calculate mean DiD for the shuffled surveys as you did for the observed
+shuffle_pairs <- shuffle_surveys |>
+  group_by(pair, status, period) |>
+  summarize(mean_length = mean(length_cm), .groups = "drop") |>
+  pivot_wider(names_from = period, values_from = mean_length) |>
+  mutate(change = After - Before) |>
+  select(pair, status, change) |>
+  pivot_wider(names_from = status, values_from = change) |>
+  mutate(did = Inside - Outside)
+
+shuffle_did <- mean(shuffle_pairs$did)
+shuffle_did
+```
+
+**Q13.** Run the chunk a few times. Does the mean DiD from the shuffled data stay the same, or does it vary? Why?
+
+*Answer: It varies each time. Because `sample()` uses a different random shuffle on each run, the Inside/Outside assignments change, producing a different mean DiD. The values hover near zero — sometimes positive, sometimes negative — which is what we expect when the labels are assigned randomly and MPAs have no true effect.*
+
+### Step 2: Build the null distribution
+
+Repeat the shuffle 5,000 times and record the mean DiD each time. This builds the **null distribution**: the range of DiD values we'd expect if MPAs had no effect.
+
+```{r}
+null_did <- replicate(5000, {
+  surveys %>%
+    group_by(pair, period, rep) %>%
+    mutate(status = sample(status)) %>%
+    ungroup() |>
+    group_by(pair, status, period) |>
+    summarize(mean_length = mean(length_cm), .groups = "drop") |>
+    pivot_wider(names_from = period, values_from = mean_length) |>
+    mutate(change = After - Before) |>
+    select(pair, status, change) |>
+    pivot_wider(names_from = status, values_from = change) |>
+    mutate(did = Inside - Outside) |>
+    pull(did) |>
+    mean()
+})
+
+mpa_null_dist <- tibble(null_did = null_did)
+```
+
+### Step 3: Visualize the null distribution
+
+Plot a histogram of `mpa_null_dist` and add a vertical line at `obs_did`.
+
+```{r}
+ggplot(mpa_null_dist, aes(x = null_did)) +
+  geom_histogram(bins = 50) +
+  geom_vline(xintercept = obs_did, color = "orchid", linewidth = 1.5) +
+  labs(
+    x = "Mean difference-in-differences (cm)",
+    y = "Count",
+    title = "Null distribution of the DiD statistic"
+  )
+```
+
+**Q14.** Where does the observed DiD (the orchid line) fall relative to the bulk of the null distribution? Does it look like an extreme value or a typical one?
+
+*Answer: The orchid line falls near the center of the null distribution, well within the bulk of values generated under the null hypothesis. The observed DiD is a perfectly typical result — not extreme at all — suggesting it could easily arise by chance even if MPAs had no effect.*
+
+### Step 4: Calculate the p-value
+
+The p-value is the proportion of null-distribution values that are **at least as extreme** as the observed DiD. Because we're running a two-tailed test (a large positive *or* large negative DiD would both suggest an MPA effect), we compare absolute values.
+
+```{r}
+mpa_p_value <- mean(abs(mpa_null_dist$null_did) >= abs(obs_did))
+mpa_p_value
+```
+
+**Q15.** What is the p-value? Using a significance threshold of α = 0.05, is the result statistically significant?
+
+*Answer: The p-value is well above 0.05 (typically around 0.7–0.9). The result is not statistically significant. We fail to reject H₀ — there is no evidence that the MPA changed bocaccio fork length.*
+
+**Q16.** The data for this lab were simulated with a true MPA effect of **zero** — the MPA in this scenario did not actually change bocaccio size. Does your p-value correctly reflect that? What does this tell you about the DiD permutation test's ability to avoid a false positive?
+
+*Answer: Yes — the high p-value correctly reflects the absence of a real effect. The test did not falsely flag a significant result when none existed, which is exactly what we want. This demonstrates that the DiD permutation test has good control over false positives (Type I error): when the null hypothesis is true, it usually returns a large p-value.*
+
+**Q17.** A non-significant result does not prove the MPA has *no* effect — only that we lack evidence of one. Describe two reasons you might fail to detect a real MPA effect even if one exists.
+
+*Answer:*
+
+*1. **Too few site pairs (low power).** With only 15 pairs, the test has limited ability to detect small effects. If the true MPA benefit were 1–2 cm, we might need many more pairs to reliably detect it.*
+
+*2. **High within-site variability.** Bocaccio fork length varies considerably among individuals (site and residual standard deviations of 2 and 4 cm in this simulation). When individual fish differ a lot in size, the noise can swamp a modest MPA signal, making it harder to see the effect.*
+
+------------------------------------------------------------------------
+
+## Submission
+
+You've completed this week's lab. Follow these instructions to submit to Gradescope.
+
+1.  **Render this Quarto document.** Verify that it renders without errors and that your changes are reflected in the output HTML file.
+2.  **Download mpafish.qmd to your computer.**
+3.  **Navigate to the Gradescope assignment.** There's a link in the Canvas assignment.
+4.  **Click** [**Submit Assignment**]{.underline}**, then drag and drop your Quarto file** (or click to browse for it).
